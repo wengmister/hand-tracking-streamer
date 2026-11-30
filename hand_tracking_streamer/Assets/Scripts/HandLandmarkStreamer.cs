@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Text;
 using System;
 using System.Diagnostics;
+using System.Globalization;
 
 public class HandLandmarkStreamer : MonoBehaviour
 {
@@ -315,19 +316,22 @@ public class HandLandmarkStreamer : MonoBehaviour
           .Append(":");
     }
 
+    // Packet numbers must always use '.' as the decimal separator, whatever the
+    // headset language. Fields are comma-separated, so a locale like German
+    // ("0,1234") would break parsing on the receiver (issue #9).
     private void AppendVector3(StringBuilder sb, Vector3 vec)
     {
-        sb.Append(vec.x.ToString("F4")).Append(", ")
-          .Append(vec.y.ToString("F4")).Append(", ")
-          .Append(vec.z.ToString("F4"));
+        sb.Append(vec.x.ToString("F4", CultureInfo.InvariantCulture)).Append(", ")
+          .Append(vec.y.ToString("F4", CultureInfo.InvariantCulture)).Append(", ")
+          .Append(vec.z.ToString("F4", CultureInfo.InvariantCulture));
     }
 
     private void AppendQuaternion(StringBuilder sb, Quaternion q)
     {
-        sb.Append(q.x.ToString("F3")).Append(", ")
-          .Append(q.y.ToString("F3")).Append(", ")
-          .Append(q.z.ToString("F3")).Append(", ")
-          .Append(q.w.ToString("F3"));
+        sb.Append(q.x.ToString("F3", CultureInfo.InvariantCulture)).Append(", ")
+          .Append(q.y.ToString("F3", CultureInfo.InvariantCulture)).Append(", ")
+          .Append(q.z.ToString("F3", CultureInfo.InvariantCulture)).Append(", ")
+          .Append(q.w.ToString("F3", CultureInfo.InvariantCulture));
     }
 
     private string GetRenumberedJointName(int index)
