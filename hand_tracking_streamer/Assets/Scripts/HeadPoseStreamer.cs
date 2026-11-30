@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -232,29 +233,32 @@ public class HeadPoseStreamer : MonoBehaviour
           .Append(":");
     }
 
+    // Packet numbers must always use '.' as the decimal separator, whatever the
+    // headset language. Fields are comma-separated, so a locale like German
+    // ("0,1234") would break parsing on the receiver (issue #9).
     private static void AppendVector3(StringBuilder sb, Vector3 vec)
     {
-        sb.Append(vec.x.ToString("F4")).Append(", ")
-          .Append(vec.y.ToString("F4")).Append(", ")
-          .Append(vec.z.ToString("F4"));
+        sb.Append(vec.x.ToString("F4", CultureInfo.InvariantCulture)).Append(", ")
+          .Append(vec.y.ToString("F4", CultureInfo.InvariantCulture)).Append(", ")
+          .Append(vec.z.ToString("F4", CultureInfo.InvariantCulture));
     }
 
     private static void AppendQuaternion(StringBuilder sb, Quaternion q)
     {
-        sb.Append(q.x.ToString("F3")).Append(", ")
-          .Append(q.y.ToString("F3")).Append(", ")
-          .Append(q.z.ToString("F3")).Append(", ")
-          .Append(q.w.ToString("F3"));
+        sb.Append(q.x.ToString("F3", CultureInfo.InvariantCulture)).Append(", ")
+          .Append(q.y.ToString("F3", CultureInfo.InvariantCulture)).Append(", ")
+          .Append(q.z.ToString("F3", CultureInfo.InvariantCulture)).Append(", ")
+          .Append(q.w.ToString("F3", CultureInfo.InvariantCulture));
     }
 
     private static string FormatVector3Tuple(Vector3 vec)
     {
-        return $"({vec.x:F3}, {vec.y:F3}, {vec.z:F3})";
+        return string.Format(CultureInfo.InvariantCulture, "({0:F3}, {1:F3}, {2:F3})", vec.x, vec.y, vec.z);
     }
 
     private static string FormatQuaternionTuple(Quaternion q)
     {
-        return $"({q.x:F3}, {q.y:F3}, {q.z:F3}, {q.w:F3})";
+        return string.Format(CultureInfo.InvariantCulture, "({0:F3}, {1:F3}, {2:F3}, {3:F3})", q.x, q.y, q.z, q.w);
     }
 
     private void LogHUD(string msg)
