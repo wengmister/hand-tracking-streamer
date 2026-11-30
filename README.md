@@ -32,7 +32,7 @@
 <summary>Click to expand changelog</summary>
 
 
-v1.1.1:
+v1.1.2:
 
  - Fixed hand and head pose packets on headsets set to a language that uses a decimal comma, such as German. Numbers are now always sent with `.` as the decimal separator ([#9](https://github.com/wengmister/hand-tracking-streamer/issues/9), thanks [@Skyfighter64](https://github.com/Skyfighter64))
 
