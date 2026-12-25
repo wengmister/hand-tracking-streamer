@@ -50,8 +50,6 @@ public static class ContractCheck
             CsvTelemetry.AppendVector3(text, points[i]);
         }
         File.WriteAllText(Path.Combine(folder, "hand.csv"), text.ToString(), new UTF8Encoding(false));
-        if (CsvTelemetry.TrackingLost(false, 11, stamp) != "Left lost:, 11, 72623859790382856")
-            throw new Exception("Locale-dependent loss record");
         var hand = new byte[BinaryTelemetry.HandBytes];
         BinaryTelemetry.WriteHand(hand, false, 10, stamp, pose, points, true);
         File.WriteAllBytes(Path.Combine(folder, "left.bin"), hand);

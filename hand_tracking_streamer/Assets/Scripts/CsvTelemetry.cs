@@ -4,12 +4,6 @@ using UnityEngine;
 
 internal static class CsvTelemetry
 {
-    public static string TrackingLost(bool right, uint sequence, ulong captureNs)
-    {
-        return string.Format(CultureInfo.InvariantCulture, "{0} lost:, {1}, {2}",
-            right ? "Right" : "Left", sequence, captureNs);
-    }
-
     public static void AppendVector3(StringBuilder sb, Vector3 v)
     {
         sb.Append(v.x.ToString("F4", CultureInfo.InvariantCulture)).Append(", ")
