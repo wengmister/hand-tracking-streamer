@@ -358,10 +358,7 @@ public class VideoStreamManager : MonoBehaviour
             await StopVideoSession("fatal_error");
         }
 
-        if (AppManager.Instance != null && AppManager.Instance.isStreaming)
-        {
-            AppManager.Instance.HandleDisconnection($"Video failure: {reason}");
-        }
+        SetVideoUiVisible(false);
     }
 
     private void EnqueueMainThread(Action action)

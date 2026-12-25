@@ -1,0 +1,43 @@
+name: Telemetry contract
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  mono-sender:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y mono-mcs mono-runtime
+      - run: |
+          mcs -langversion:latest -define:MONO_TEST -out:sender.exe \
+            tests/contract/SenderCheck.cs hand_tracking_streamer/Assets/Scripts/TelemetrySender.cs
+          mono sender.exe
+
+  interoperability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: wengmister/hand-tracking-sdk
+          ref: ${{ vars.HTS_SDK_REF || 'e0ec6da4b11c9b9ec62b6c0b9cdc1804c111c852' }}
+          path: sdk
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: dotnet run --project tests/contract --configuration Release -- samples
+      - run: python tests/check_discovery.py tests/contract/bin/Release/net8.0/Contract.dll
+      - run: python tests/check_contract.py samples
+        env:
+          PYTHONPATH: sdk/src
+      - run: python -m unittest discover -s tests

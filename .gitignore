@@ -46,3 +46,15 @@ coverage.xml
 
 # Unity build artifact
 *_DoNotShip
+
+# Distribute installers as GitHub Release assets.
+*.apk
+*.aab
+**/*_BurstDebugInformation_DoNotShip/
+hand_tracking_streamer/Library/
+hand_tracking_streamer/Temp/
+hand_tracking_streamer/Logs/
+hand_tracking_streamer/obj/
+hand_tracking_streamer/UserSettings/
+tests/**/bin/
+tests/**/obj/

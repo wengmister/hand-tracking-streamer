@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Source>../../hand_tracking_streamer/Assets/Scripts</Source>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(Source)/BinaryTelemetry.cs" />
+    <Compile Include="$(Source)/CsvTelemetry.cs" />
+    <Compile Include="$(Source)/TelemetrySender.cs" />
+    <Compile Include="$(Source)/HostDiscovery.cs" />
+  </ItemGroup>
+</Project>

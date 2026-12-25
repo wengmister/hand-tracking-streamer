@@ -5,6 +5,8 @@ public class LogManager : MonoBehaviour
 {
     public static LogManager Instance { get; private set; }
 
+    private const int MaxMessages = 64;
+
     // Dictionary mapping a source name to its log messages
     private Dictionary<string, List<string>> logMessages = new Dictionary<string, List<string>>();
 
@@ -24,11 +26,9 @@ public class LogManager : MonoBehaviour
     // Log a message to a specific source
     public void Log(string source, string message)
     {
-        if (!logMessages.ContainsKey(source))
-        {
-            logMessages[source] = new List<string>();
-        }
-        logMessages[source].Add(message);
+        List<string> history = GetLogMessages(source);
+        if (history.Count >= MaxMessages) history.RemoveAt(0);
+        history.Add(message);
         Debug.Log($"[{source}] {message}");
     }
 
@@ -39,6 +39,6 @@ public class LogManager : MonoBehaviour
         {
             return logMessages[source];
         }
-        return new List<string>();
+        return logMessages[source] = new List<string>(MaxMessages);
     }
 }

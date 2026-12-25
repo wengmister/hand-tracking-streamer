@@ -1,8 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.Globalization;
-using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using UnityEngine;
 
@@ -16,12 +14,6 @@ public class HeadPoseStreamer : MonoBehaviour
     [SerializeField] private bool logToHUD = true;
     [SerializeField] private string hudLogSource = "Right";
 
-    private UdpClient _udpClient;
-    private TcpClient _tcpClient;
-    private NetworkStream _tcpStream;
-    private IPEndPoint _remoteEndPoint;
-    private bool _isInitialized;
-    private int _currentProtocol = -1;
     private float _timer;
 
     private readonly StringBuilder _sbPacket = new StringBuilder(256);
@@ -34,16 +26,7 @@ public class HeadPoseStreamer : MonoBehaviour
     {
         if (AppManager.Instance == null || !AppManager.Instance.isStreaming || !AppManager.Instance.TrackHeadPose)
         {
-            if (_isInitialized)
-            {
-                Disconnect();
-            }
             return;
-        }
-
-        if (!_isInitialized)
-        {
-            InitializeNetwork();
         }
 
         Transform source = ResolveHeadSource();
@@ -59,12 +42,8 @@ public class HeadPoseStreamer : MonoBehaviour
         }
         _timer = 0f;
 
-        BuildAndSendPacket(source.position, source.rotation);
-    }
-
-    private void OnDestroy()
-    {
-        Disconnect();
+        ulong captureNs = GetMonotonicTimestampNs();
+        BuildAndSendPacket(source.position, source.rotation, captureNs);
     }
 
     private Transform ResolveHeadSource()
@@ -80,136 +59,59 @@ public class HeadPoseStreamer : MonoBehaviour
         return null;
     }
 
-    private void BuildAndSendPacket(Vector3 position, Quaternion rotation)
+    private readonly byte[] _binaryPacket = new byte[BinaryTelemetry.HeadBytes];
+
+    private void BuildAndSendPacket(Vector3 position, Quaternion rotation, ulong captureNs)
     {
         _sbPacket.Clear();
-        _sbLog.Clear();
 
-        bool addDebugHeaderMeta = AppManager.Instance != null && AppManager.Instance.ShowDebugInfo;
-        if (addDebugHeaderMeta)
+
+        bool binary = AppManager.Instance.UseBinaryTelemetry;
+        if (binary)
         {
-            _frameId++;
-            AppendHeaderWithMeta(_sbPacket, "pose", _frameId, GetMonotonicTimestampNs());
-            _sbPacket.Append(", ");
+            BinaryTelemetry.WriteHead(_binaryPacket, ++_frameId, captureNs, position, rotation);
         }
         else
         {
-            _sbPacket.Append("Head pose:, ");
+            bool addDebugHeaderMeta = AppManager.Instance != null && AppManager.Instance.ShowDebugInfo;
+            if (addDebugHeaderMeta)
+            {
+                _frameId++;
+                AppendHeaderWithMeta(_sbPacket, "pose", _frameId, captureNs);
+                _sbPacket.Append(", ");
+            }
+            else
+            {
+                _sbPacket.Append("Head pose:, ");
+            }
+
+            CsvTelemetry.AppendVector3(_sbPacket, position);
+            _sbPacket.Append(", ");
+            CsvTelemetry.AppendQuaternion(_sbPacket, rotation);
         }
 
-        AppendVector3(_sbPacket, position);
-        _sbPacket.Append(", ");
-        AppendQuaternion(_sbPacket, rotation);
-
-        if (logToHUD)
+        if (logToHUD && AppManager.Instance.ShowDebugInfo)
         {
+            _sbLog.Clear();
             _sbLog.AppendLine("=== [Head] Pose ===");
             _sbLog.Append("Pos: ").AppendLine(FormatVector3Tuple(position));
             _sbLog.Append("Rot: ").AppendLine(FormatQuaternionTuple(rotation));
             LogHUD(_sbLog.ToString());
         }
 
-        SendData(_sbPacket.ToString());
-    }
-
-    private void InitializeNetwork()
-    {
-        if (AppManager.Instance == null)
-        {
-            return;
-        }
-
-        string ip = AppManager.Instance.ServerIP;
-        int port = AppManager.Instance.ServerPort;
-        _currentProtocol = AppManager.Instance.SelectedProtocol;
-
-        try
-        {
-            if (_currentProtocol == 0)
-            {
-                _udpClient = new UdpClient();
-                _udpClient.Client.SendBufferSize = 0;
-                _remoteEndPoint = new IPEndPoint(IPAddress.Parse(ip), port);
-                LogHUD($"Head UDP Ready: {ip}:{port}");
-            }
-            else
-            {
-                _tcpClient = new TcpClient(AddressFamily.InterNetwork);
-                _tcpClient.NoDelay = true;
-                _tcpClient.SendTimeout = 1000;
-                _tcpClient.ReceiveTimeout = 1000;
-                _tcpClient.Connect(ip, port);
-                _tcpStream = _tcpClient.GetStream();
-                string type = _currentProtocol == 1 ? "Wired" : "WiFi";
-                LogHUD($"Head TCP({type}) Connected: {ip}:{port}");
-            }
-            _isInitialized = true;
-        }
-        catch (Exception ex)
-        {
-            LogHUD($"Head Conn Error: {ex.Message}");
-            if (AppManager.Instance != null)
-            {
-                AppManager.Instance.StopStreaming();
-            }
-        }
+        if (binary) SendData(_binaryPacket);
+        else SendData(_sbPacket.ToString());
     }
 
     private void SendData(string message)
     {
-        if (AppManager.Instance != null && !AppManager.Instance.isStreaming)
-        {
-            return;
-        }
-
-        try
-        {
-            if (_currentProtocol == 0 && _udpClient != null)
-            {
-                byte[] data = Encoding.UTF8.GetBytes(message);
-                _udpClient.Send(data, data.Length, _remoteEndPoint);
-            }
-            else if ((_currentProtocol == 1 || _currentProtocol == 2) && _tcpStream != null && _tcpStream.CanWrite)
-            {
-                byte[] data = Encoding.UTF8.GetBytes(message + "\n");
-                _tcpStream.Write(data, 0, data.Length);
-            }
-        }
-        catch (Exception ex)
-        {
-            Disconnect();
-            if (AppManager.Instance != null)
-            {
-                AppManager.Instance.HandleDisconnection("Head pose send failed: " + ex.Message);
-            }
-        }
+        if (AppManager.Instance.SelectedProtocol != 0) message += "\n";
+        SendData(Encoding.UTF8.GetBytes(message));
     }
 
-    private void Disconnect()
+    private void SendData(byte[] data)
     {
-        try
-        {
-            if (_udpClient != null)
-            {
-                _udpClient.Close();
-                _udpClient = null;
-            }
-            if (_tcpStream != null)
-            {
-                _tcpStream.Close();
-                _tcpStream = null;
-            }
-            if (_tcpClient != null)
-            {
-                _tcpClient.Close();
-                _tcpClient = null;
-            }
-        }
-        catch
-        {
-            // ignored
-        }
-        _isInitialized = false;
+        AppManager.Instance.SendTelemetry(TelemetrySender.Source.Head, data);
     }
 
     private static ulong GetMonotonicTimestampNs()
@@ -231,24 +133,6 @@ public class HeadPoseStreamer : MonoBehaviour
           .Append(" | t = ")
           .Append(sendTimestampNs)
           .Append(":");
-    }
-
-    // Packet numbers must always use '.' as the decimal separator, whatever the
-    // headset language. Fields are comma-separated, so a locale like German
-    // ("0,1234") would break parsing on the receiver (issue #9).
-    private static void AppendVector3(StringBuilder sb, Vector3 vec)
-    {
-        sb.Append(vec.x.ToString("F4", CultureInfo.InvariantCulture)).Append(", ")
-          .Append(vec.y.ToString("F4", CultureInfo.InvariantCulture)).Append(", ")
-          .Append(vec.z.ToString("F4", CultureInfo.InvariantCulture));
-    }
-
-    private static void AppendQuaternion(StringBuilder sb, Quaternion q)
-    {
-        sb.Append(q.x.ToString("F3", CultureInfo.InvariantCulture)).Append(", ")
-          .Append(q.y.ToString("F3", CultureInfo.InvariantCulture)).Append(", ")
-          .Append(q.z.ToString("F3", CultureInfo.InvariantCulture)).Append(", ")
-          .Append(q.w.ToString("F3", CultureInfo.InvariantCulture));
     }
 
     private static string FormatVector3Tuple(Vector3 vec)

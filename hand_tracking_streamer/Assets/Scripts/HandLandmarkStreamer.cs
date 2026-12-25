@@ -1,11 +1,8 @@
 using UnityEngine;
 using Oculus.Interaction.Input;
-using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using System;
 using System.Diagnostics;
-using System.Globalization;
 
 public class HandLandmarkStreamer : MonoBehaviour
 {
@@ -30,19 +27,11 @@ public class HandLandmarkStreamer : MonoBehaviour
     public IHand Hand => _hand; 
     public HandSide Side => _handSide;
     
-    // Networking
-    private UdpClient _udpClient;
-    private TcpClient _tcpClient;
-    private NetworkStream _tcpStream;
-    private IPEndPoint _remoteEndPoint;
-    private bool _isInitialized = false;
-    private int _currentProtocol = -1; 
-
     // Optimization: Cache StringBuilders
     private StringBuilder _sbPacket = new StringBuilder(2048);
     private StringBuilder _sbLog = new StringBuilder(2048);
 
-    // Debug timing metadata (per-hand stream)
+    // Capture timing and sequence are scoped to this hand.
     private uint _frameId = 0;
     private static readonly double _ticksToNs = 1_000_000_000.0 / Stopwatch.Frequency;
     
@@ -79,27 +68,48 @@ public class HandLandmarkStreamer : MonoBehaviour
     private void OnDestroy()
     {
         if (_hand != null) _hand.WhenHandUpdated -= OnHandUpdated;
-        Disconnect();
+    }
+
+    private bool Selected()
+    {
+        var app = AppManager.Instance;
+        if (app == null || !app.isStreaming) return false;
+        int mode = app.SelectedHandMode;
+        return mode == 0 || (mode == 1 && _handSide == HandSide.Left) ||
+            (mode == 2 && _handSide == HandSide.Right);
+    }
+
+    private readonly byte[] _lostPacket = new byte[BinaryTelemetry.HeaderBytes];
+    private float _lastComplete;
+    private float _nextLoss;
+    private bool _tracked;
+
+    private void Update()
+    {
+        // Some providers stop firing WhenHandUpdated when the hand disappears.
+        if (!Selected())
+        {
+            _tracked = false;
+            _lastComplete = Time.unscaledTime;
+            _nextLoss = 0;
+            return;
+        }
+        if (!AppManager.Instance.UseBinaryTelemetry) return;
+        if (Time.unscaledTime - _lastComplete >= 0.25f) ReportLost(GetMonotonicTimestampNs());
+    }
+
+    private void ReportLost(ulong timestamp)
+    {
+        if (!_tracked && Time.unscaledTime < _nextLoss) return;
+        _tracked = false;
+        _nextLoss = Time.unscaledTime + 0.25f;
+        BinaryTelemetry.WriteLost(_lostPacket, _handSide == HandSide.Right, ++_frameId, timestamp);
+        SendData(_lostPacket);
     }
 
     private void OnHandUpdated()
     {
-        // 1. Check AppManager State
-        if (AppManager.Instance == null || !AppManager.Instance.isStreaming)
-        {
-            if (_isInitialized) Disconnect();
-            return;
-        }
-
-        // 2. Check Hand Mode (Logic unchanged: still checks if this hand should be streaming)
-        int mode = AppManager.Instance.SelectedHandMode;
-        if (mode == 1 && _handSide == HandSide.Right) return;
-        if (mode == 2 && _handSide == HandSide.Left) return;
-
-        // 3. Init Network
-        if (!_isInitialized) InitializeNetwork();
-
-        // 4. Rate Limiting
+        if (!Selected()) return;
         _timer += Time.deltaTime;
         if (_timer >= _frequency)
         {
@@ -108,46 +118,49 @@ public class HandLandmarkStreamer : MonoBehaviour
         }
     }
 
+    private readonly byte[] _binaryPacket = new byte[BinaryTelemetry.HandBytes];
+    private readonly Vector3[] _binaryJoints = new Vector3[BinaryTelemetry.JointCount];
+
     private void ProcessHandData()
     {
-        if (!_hand.IsTrackedDataValid) return;
-
-        _sbPacket.Clear();
-        _sbLog.Clear();
-
-        bool addDebugHeaderMeta = AppManager.Instance != null && AppManager.Instance.ShowDebugInfo;
-
-        uint frameId = 0;
-        ulong sendTimestampNs = 0;
-
-        if (addDebugHeaderMeta)
+        ulong captureNs = GetMonotonicTimestampNs();
+        bool binary = AppManager.Instance.UseBinaryTelemetry;
+        bool addDebugHeaderMeta = AppManager.Instance.ShowDebugInfo;
+        bool display = _logToHUD && addDebugHeaderMeta;
+        if (!_hand.IsTrackedDataValid)
         {
-            _frameId++;
-            frameId = _frameId;
-            // Single timestamp reused for both headers in this packet for deterministic pairing
-            sendTimestampNs = GetMonotonicTimestampNs();
+            if (binary) ReportLost(captureNs);
+            return;
         }
+        _sbPacket.Clear();
+        if (display) _sbLog.Clear();
+        uint frameId = !binary && addDebugHeaderMeta ? ++_frameId : 0;
 
         // --- 1. PROCESS WRIST ---
-        if (_hand.GetRootPose(out Pose rootPose))
+        bool hasWrist = _hand.GetRootPose(out Pose rootPose);
+        if (binary && !hasWrist) { ReportLost(captureNs); return; }
+        if (hasWrist)
         {
-            // Prepare Network Packet
-            if (addDebugHeaderMeta)
+            if (!binary)
             {
-                AppendHeaderWithMeta(_sbPacket, "wrist", frameId, sendTimestampNs);
-                _sbPacket.Append(", ");
-            }
-            else
-            {
-                _sbPacket.Append(_handSide).Append(" wrist:, ");
-            }
+                // Prepare Network Packet
+                if (addDebugHeaderMeta)
+                {
+                    AppendHeaderWithMeta(_sbPacket, "wrist", frameId, captureNs);
+                    _sbPacket.Append(", ");
+                }
+                else
+                {
+                    _sbPacket.Append(_handSide).Append(" wrist:, ");
+                }
 
-            AppendVector3(_sbPacket, rootPose.position);
-            _sbPacket.Append(", ");
-            AppendQuaternion(_sbPacket, rootPose.rotation);
+                CsvTelemetry.AppendVector3(_sbPacket, rootPose.position);
+                _sbPacket.Append(", ");
+                CsvTelemetry.AppendQuaternion(_sbPacket, rootPose.rotation);
+            }
 
             // Prepare HUD Log
-            if (_logToHUD)
+            if (display)
             {
                 _sbLog.AppendLine($"=== [{_handSide}] Wrist ==="); 
                 _sbLog.AppendLine($"Pos: {rootPose.position.ToString("F3")}");
@@ -158,32 +171,51 @@ public class HandLandmarkStreamer : MonoBehaviour
         // --- 2. PROCESS LANDMARKS ---
         if (_hand.GetJointPosesFromWrist(out ReadOnlyHandJointPoses joints))
         {
-            // Network Packet
-            _sbPacket.Append("\n");
-            if (addDebugHeaderMeta)
+            if (binary && joints.Count <= _streamedJoints[_streamedJoints.Length - 1])
             {
-                AppendHeaderWithMeta(_sbPacket, "landmarks", frameId, sendTimestampNs);
+                ReportLost(captureNs);
+                return;
+            }
+            if (binary)
+            {
+                // A partial sample must never reuse joints from the previous frame.
+                for (int i = 0; i < _streamedJoints.Length; ++i)
+                {
+                    int index = _streamedJoints[i];
+                    _binaryJoints[i] = joints[index].position;
+                }
+                BinaryTelemetry.WriteHand(_binaryPacket, _handSide == HandSide.Right,
+                    ++_frameId, captureNs, rootPose, _binaryJoints, _hand.IsHighConfidence);
             }
             else
             {
-                _sbPacket.Append(_handSide).Append(" landmarks:");
-            }
-            
-            foreach (int index in _streamedJoints)
-            {
-                if (index < joints.Count)
+                // Network Packet
+                _sbPacket.Append("\n");
+                if (addDebugHeaderMeta)
                 {
-                    _sbPacket.Append(", ");
-                    AppendVector3(_sbPacket, joints[index].position);
+                    AppendHeaderWithMeta(_sbPacket, "landmarks", frameId, captureNs);
                 }
                 else
                 {
-                    _sbPacket.Append(", 0, 0, 0");
+                    _sbPacket.Append(_handSide).Append(" landmarks:");
+                }
+
+                foreach (int index in _streamedJoints)
+                {
+                    if (index < joints.Count)
+                    {
+                        _sbPacket.Append(", ");
+                        CsvTelemetry.AppendVector3(_sbPacket, joints[index].position);
+                    }
+                    else
+                    {
+                        _sbPacket.Append(", 0, 0, 0");
+                    }
                 }
             }
 
             // HUD Log
-            if (_logToHUD)
+            if (display)
             {
                 _sbLog.AppendLine($"=== [{_handSide}] Landmarks ===");
                 for (int i = 0; i < _displayJoints.Length; i++)
@@ -200,102 +232,29 @@ public class HandLandmarkStreamer : MonoBehaviour
                 LogHUD(_sbLog.ToString());
             }
         }
+        else if (binary) { ReportLost(captureNs); return; }
 
-        // --- 3. SEND NETWORK DATA ---
-        SendData(_sbPacket.ToString());
+        if (binary)
+        {
+            _tracked = true;
+            _lastComplete = Time.unscaledTime;
+            SendData(_binaryPacket);
+        }
+        else SendData(_sbPacket.ToString());
     }
 
-    // --- NETWORK HELPERS ---
-    private void InitializeNetwork()
-    {
-        string ip = AppManager.Instance.ServerIP;
-        int port = AppManager.Instance.ServerPort;
-        _currentProtocol = AppManager.Instance.SelectedProtocol;
-
-        try
-        {
-            if (_currentProtocol == 0) // UDP
-            {
-                _udpClient = new UdpClient();
-                _udpClient.Client.SendBufferSize = 0;
-                _remoteEndPoint = new IPEndPoint(IPAddress.Parse(ip), port);
-                
-                _udpClient.BeginReceive(new AsyncCallback(OnUdpReceive), null);
-                LogHUD($"UDP Ready: {ip}:{port}");
-            }
-            else // TCP (Wired=1 OR Wireless=2)
-            {
-                _tcpClient = new TcpClient(AddressFamily.InterNetwork);
-                _tcpClient.NoDelay = true; 
-                _tcpClient.SendTimeout = 1000;
-                _tcpClient.ReceiveTimeout = 1000;
-
-                _tcpClient.Connect(ip, port);
-                _tcpStream = _tcpClient.GetStream();
-                
-                string type = _currentProtocol == 1 ? "Wired" : "WiFi";
-                LogHUD($"TCP({type}) Connected: {ip}:{port}");
-            }
-            _isInitialized = true;
-        }
-        catch (Exception ex)
-        {
-            LogHUD($"Conn Error: {ex.Message}");
-            AppManager.Instance.StopStreaming();
-        }
-    }
-
-    private void OnUdpReceive(IAsyncResult res)
-    {
-        try
-        {
-            IPEndPoint remote = new IPEndPoint(IPAddress.Any, 0);
-            _udpClient.EndReceive(res, ref remote);
-            _udpClient.BeginReceive(new AsyncCallback(OnUdpReceive), null);
-        }
-        catch { }
-    }
-    
     private void SendData(string message)
     {
-        if (AppManager.Instance != null && !AppManager.Instance.isStreaming) return;
-
-        try
-        {
-            if (_currentProtocol == 0 && _udpClient != null) // UDP
-            {
-                byte[] data = Encoding.UTF8.GetBytes(message);
-                _udpClient.Send(data, data.Length, _remoteEndPoint);
-            }
-            else if ((_currentProtocol == 1 || _currentProtocol == 2) && _tcpStream != null && _tcpStream.CanWrite)
-            {
-                byte[] data = Encoding.UTF8.GetBytes(message + "\n");
-                _tcpStream.Write(data, 0, data.Length);
-            }
-        }
-        catch (Exception ex)
-        {
-            Disconnect();
-            if (AppManager.Instance != null)
-            {
-                AppManager.Instance.HandleDisconnection("Host Closed Connection:" + ex.Message);
-            }
-        }
+        if (AppManager.Instance.SelectedProtocol != 0) message += "\n";
+        SendData(Encoding.UTF8.GetBytes(message));
     }
 
-    private void Disconnect()
+    private void SendData(byte[] data)
     {
-        try
-        {
-            if (_udpClient != null) { _udpClient.Close(); _udpClient = null; }
-            if (_tcpStream != null) { _tcpStream.Close(); _tcpStream = null; }
-            if (_tcpClient != null) { _tcpClient.Close(); _tcpClient = null; }
-        }
-        catch { }
-        _isInitialized = false;
+        var source = _handSide == HandSide.Right ? TelemetrySender.Source.Right : TelemetrySender.Source.Left;
+        AppManager.Instance.SendTelemetry(source, data);
     }
 
-    // --- UTILITY HELPERS ---
     private static ulong GetMonotonicTimestampNs()
     {
         return (ulong)(Stopwatch.GetTimestamp() * _ticksToNs);
@@ -314,24 +273,6 @@ public class HandLandmarkStreamer : MonoBehaviour
           .Append(" | t = ")
           .Append(sendTimestampNs)
           .Append(":");
-    }
-
-    // Packet numbers must always use '.' as the decimal separator, whatever the
-    // headset language. Fields are comma-separated, so a locale like German
-    // ("0,1234") would break parsing on the receiver (issue #9).
-    private void AppendVector3(StringBuilder sb, Vector3 vec)
-    {
-        sb.Append(vec.x.ToString("F4", CultureInfo.InvariantCulture)).Append(", ")
-          .Append(vec.y.ToString("F4", CultureInfo.InvariantCulture)).Append(", ")
-          .Append(vec.z.ToString("F4", CultureInfo.InvariantCulture));
-    }
-
-    private void AppendQuaternion(StringBuilder sb, Quaternion q)
-    {
-        sb.Append(q.x.ToString("F3", CultureInfo.InvariantCulture)).Append(", ")
-          .Append(q.y.ToString("F3", CultureInfo.InvariantCulture)).Append(", ")
-          .Append(q.z.ToString("F3", CultureInfo.InvariantCulture)).Append(", ")
-          .Append(q.w.ToString("F3", CultureInfo.InvariantCulture));
     }
 
     private string GetRenumberedJointName(int index)

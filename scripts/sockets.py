@@ -127,7 +127,7 @@ def run_tcp_server(host: str, port: int, tally: bool) -> None:
 
     logging.info("TCP server listening on %s:%d", host, port)
     logging.info("Waiting for connections from HTS (Quest)...")
-    logging.info("Remember to setup TCP reverse first: 'adb reverse tcp:%d tcp:%d'", port, port)
+    logging.info("For USB only, set up TCP reverse: 'adb reverse tcp:%d tcp:%d'", port, port)
 
     try:
         while True:
@@ -183,15 +183,30 @@ def main() -> None:
         action="store_true",
         help="Only count messages per second instead of printing each message.",
     )
+    parser.add_argument("--discover", action="store_true",
+                        help="Advertise this TCP listener on the local network")
+    parser.add_argument("--wireless", action="store_true",
+                        help="Allow LAN TCP connections on all interfaces (trusted networks only)")
     args = parser.parse_args()
 
-    host = args.host or _default_host(args.protocol)
-    port = args.port or _default_port(args.protocol)
+    if args.wireless and args.protocol != "tcp":
+        parser.error("--wireless is for TCP only")
+    host = args.host or ("0.0.0.0" if args.wireless else _default_host(args.protocol))
+    port = _default_port(args.protocol) if args.port is None else args.port
 
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
     )
+
+    if not 1 <= port <= 65535:
+        parser.error("port must be in 1..65535")
+    if args.discover:
+        if __package__:
+            from .discovery import start_discovery
+        else:
+            from discovery import start_discovery
+        start_discovery(args.protocol, host, port)
 
     if args.protocol == "udp":
         run_udp_listener(host, port, args.tally)
