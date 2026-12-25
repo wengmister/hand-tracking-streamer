@@ -2,6 +2,7 @@ using UnityEngine;
 using TMPro; 
 using UnityEngine.UI;
 using System;
+using System.Net;
 using System.Net.Sockets;
 
 public class AppManager : MonoBehaviour
@@ -27,6 +28,10 @@ public class AppManager : MonoBehaviour
     public bool ShowLandmarks => visualizationToggle != null && visualizationToggle.isOn;
 
     [Header("Debug and Experimental")]
+    [Tooltip("Experimental HTSB v1 for compatible receivers. Leave off for CSV.")]
+    [SerializeField] private bool binaryTelemetry;
+    public bool UseBinaryTelemetry { get; private set; }
+
     public Toggle debugInfoToggle;
     public bool ShowDebugInfo => debugInfoToggle != null && debugInfoToggle.isOn;
 
@@ -56,6 +61,19 @@ public class AppManager : MonoBehaviour
     public int SelectedProtocol { get; private set; } 
     public int SelectedHandMode { get; private set; } 
 
+    private TelemetrySender _sender;
+    private bool _starting;
+    private bool _discoveryPending;
+    private float _nextDiscovery;
+    private string _lastNetworkError;
+    private int _session;
+    private string _lastDiscoveryHint;
+
+    internal void SendTelemetry(TelemetrySender.Source source, byte[] bytes)
+    {
+        if (isStreaming) _sender?.Offer(source, bytes);
+    }
+
     private void Awake()
     {
         if (Instance != null && Instance != this) Destroy(this);
@@ -75,7 +93,6 @@ public class AppManager : MonoBehaviour
         if (protocolDropdown != null)
         {
             protocolDropdown.onValueChanged.AddListener(OnProtocolChanged);
-            // OnProtocolChanged(protocolDropdown.value);
         }
 
         ipInputField.onValueChanged.AddListener(delegate { ClearError(); });
@@ -100,16 +117,17 @@ public class AppManager : MonoBehaviour
 
     private void LoadConfig()
     {
-        // 1. Load Protocol (Default to 2: TCP Wireless if not found)
+        // Restore protocol defaults before applying the saved address and port.
         if (PlayerPrefs.HasKey("SavedProtocol"))
         {
             int savedProto = PlayerPrefs.GetInt("SavedProtocol");
-            // This triggers OnProtocolChanged, which sets default IPs
-            protocolDropdown.value = savedProto; 
+            // Restore all saved fields before discovery or network activity.
+            protocolDropdown.SetValueWithoutNotify(savedProto);
         }
 
+        if (protocolDropdown != null) OnProtocolChanged(protocolDropdown.value);
         // 2. Load IP (Overwrite the default set by the dropdown)
-        if (PlayerPrefs.HasKey("SavedIP"))
+        if (protocolDropdown != null && protocolDropdown.value != 1 && PlayerPrefs.HasKey("SavedIP"))
         {
             ipInputField.text = PlayerPrefs.GetString("SavedIP");
         }
@@ -136,21 +154,45 @@ public class AppManager : MonoBehaviour
             StopStreaming(); 
         }
 
-        if (!isStreaming)
+        if (_sender != null)
+        {
+            if (_sender.Connected)
+            {
+                if (_starting) BeginSession();
+                else if (_lastNetworkError != null)
+                {
+                    _lastNetworkError = null;
+                    SendLog("Telemetry reconnected");
+                    UpdateStatusUI("Streaming Active", Color.green, true);
+                }
+            }
+            else if (_sender.Error != null && _sender.Error != _lastNetworkError)
+            {
+                _lastNetworkError = _sender.Error;
+                string message = $"Retrying {ServerIP}:{ServerPort} - {_lastNetworkError}";
+                SendLog(message);
+                UpdateStatusUI(_starting ? message + "\nPress Start to cancel" : message, Color.yellow, true);
+            }
+        }
+        else if (!isStreaming)
         {
             ValidateNetwork();
+            if (CanDiscover() && !_discoveryPending && Time.unscaledTime >= _nextDiscovery)
+                DiscoverHost();
         }
     }
     
     private void OnDestroy()
     {
+        _sender?.Dispose();
+        _sender = null;
         if (protocolDropdown != null)
         {
             protocolDropdown.onValueChanged.RemoveListener(OnProtocolChanged);
         }
     }
 
-private void OnProtocolChanged(int index)
+    private void OnProtocolChanged(int index)
     {
         ClearError();
         if (index == 0) // UDP
@@ -163,39 +205,79 @@ private void OnProtocolChanged(int index)
         {
             if (ipInputField != null) ipInputField.text = "127.0.0.1";
             if (portInputField != null) portInputField.text = "8000"; 
-            StartCoroutine(QuickTCPCheck());
         }
-        else if (index == 2) // TCP (Wireless) - NEW
+        else
         {
-            // Set a placeholder or the last known IP. 
-            if (ipInputField != null) ipInputField.text = "192.168.1.1"; // Placeholder for the PC's Wi-Fi IP
-            if (portInputField != null) portInputField.text = "8000"; 
-            StartCoroutine(QuickTCPCheck());
+            ipInputField.text = "";
+            portInputField.text = "8000";
         }
+    }
+
+    private bool CanDiscover()
+    {
+        return _sender == null && !isStreaming && protocolDropdown.value == 2 &&
+            string.IsNullOrEmpty(_connectionErrorMessage) &&
+            !ipInputField.isFocused && !portInputField.isFocused &&
+            (string.IsNullOrWhiteSpace(ipInputField.text) || ipInputField.text == "192.168.1.1");
+    }
+
+    private async void DiscoverHost()
+    {
+        _discoveryPending = true;
+        string previousPort = portInputField.text;
+        IPEndPoint result = await HostDiscovery.FindAsync();
+        if (!this) return;
+        _discoveryPending = false;
+        _nextDiscovery = Time.unscaledTime + 3f;
+        if (result == null || !CanDiscover() || previousPort != portInputField.text) return;
+        ipInputField.text = result.Address.ToString();
+        portInputField.text = result.Port.ToString();
+        _lastDiscoveryHint = $"Found {result}. Verify the address before starting.";
+        SendLog(_lastDiscoveryHint);
+    }
+
+    private void CloseSender()
+    {
+        _sender?.Dispose();
+        _sender = null;
+        _starting = false;
+        _lastNetworkError = null;
+        _session++;
     }
 
     public void ClearError()
     {
+        if (_starting) CloseSender();
         _connectionErrorMessage = "";
+        _lastDiscoveryHint = null;
         _statusColor = Color.green;
+    }
+
+    private void ShowError(string message)
+    {
+        _connectionErrorMessage = message;
+        UpdateStatusUI(message, Color.red, true);
     }
 
     private void ValidateNetwork()
     {
-        if (Application.internetReachability == NetworkReachability.NotReachable)
-        {
-            UpdateStatusUI("Error: No Active Network Connection", Color.red, false);
-            return;
-        }
-
         if (!string.IsNullOrEmpty(_connectionErrorMessage))
         {
-            // Uses the persistent color (Red or Yellow) set by the connection logic
             UpdateStatusUI(_connectionErrorMessage, _statusColor, true);
             return;
         }
+        if (protocolDropdown.value != 1 && Application.internetReachability == NetworkReachability.NotReachable)
+        {
+            UpdateStatusUI("No active network connection", Color.red, false);
+            return;
+        }
+        if (CanDiscover())
+        {
+            UpdateStatusUI("Looking for a TCP host or enter PC IP", Color.yellow, true);
+            return;
+        }
 
-        UpdateStatusUI("System Ready", Color.green, true);
+        UpdateStatusUI(_lastDiscoveryHint ?? "System Ready", Color.green, true);
     }
 
     private void UpdateStatusUI(string message, Color color, bool canStart)
@@ -215,68 +297,45 @@ private void OnProtocolChanged(int index)
         }
     }
 
-    public async void OnStartStreaming()
+    public void OnStartStreaming()
     {
-        ClearError();
-        ServerIP = ipInputField.text;
-        
-        int parsedPort;
-        if (!int.TryParse(portInputField.text, out parsedPort))
+        if (isStreaming) return;
+        if (_starting)
         {
-            UpdateStatusUI("Error: Port number is invalid", Color.red, false);
+            CloseSender();
+            ShowError("Connection cancelled");
             return;
         }
-        ServerPort = parsedPort;
-
+        ClearError();
         SelectedProtocol = protocolDropdown.value;
-        SelectedHandMode = handDropdown.value;
-
-        // --- UPDATED TCP CHECK BLOCK ---
-        if (SelectedProtocol == 1 || SelectedProtocol == 2) // TCP wireless and wired
+        ServerIP = SelectedProtocol == 1 ? "127.0.0.1" : ipInputField.text.Trim();
+        if (!IPAddress.TryParse(ServerIP, out IPAddress address) ||
+            address.AddressFamily != AddressFamily.InterNetwork || address.Equals(IPAddress.Any) ||
+            (SelectedProtocol != 0 && address.Equals(IPAddress.Broadcast)))
         {
-            try 
-            {
-                // Optional: visual feedback that we are trying
-                UpdateStatusUI($"Connecting to {ServerIP}...", Color.yellow, false);
-
-                using (TcpClient testClient = new TcpClient())
-                {
-                    IAsyncResult result = testClient.BeginConnect(ServerIP, ServerPort, null, null);
-                    
-                    // Wait for 1 second max
-                    bool success = result.AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(1));
-                    
-                    if (!success)
-                    {
-                        // Clean up manually if we timed out
-                        try { testClient.Close(); } catch {}
-                        throw new Exception("Connection Timed Out");
-                    }
-
-                    // CRITICAL: EndConnect throws the specific SocketException (Refused/Unreachable)
-                    testClient.EndConnect(result);
-                }
-            }
-            catch (Exception ex)
-            {
-                // 1. Get the real error message (e.g. "No connection could be made...", "Timed Out")
-                string realError = ex.Message;
-                
-                // 2. Format a shorter message for the small UI text
-                _connectionErrorMessage = $"TCP Connection Error: {realError}";
-                
-                // 3. LOG EVERYTHING to the HUD/Console
-                // This will show up on your shared screen log
-                string detailedLog = $"TCP Connection Target: {ServerIP}:{ServerPort}\nException: {realError}";
-                SendLog(detailedLog);
-                Debug.LogError(detailedLog); // Also print to ADB Logcat
-
-                UpdateStatusUI(_connectionErrorMessage, Color.red, true);
-                return; 
-            }
+            ShowError("Enter a valid IPv4 address");
+            return;
         }
-        // -------------------------------
+        if (!int.TryParse(portInputField.text, out int port) || port < 1 || port > 65535)
+        {
+            ShowError("Enter a port between 1 and 65535");
+            return;
+        }
 
+        ServerPort = port;
+        UseBinaryTelemetry = binaryTelemetry;
+        SelectedHandMode = handDropdown.value;
+        _sender = new TelemetrySender(address, port, SelectedProtocol != 0);
+        _starting = true;
+        UpdateStatusUI($"Connecting to {ServerIP}:{port}...\nPress Start to cancel", Color.yellow, true);
+    }
+
+    private async void BeginSession()
+    {
+        _starting = false;
+        _lastNetworkError = null;
+        SelectedHandMode = handDropdown.value;
+        int session = ++_session;
         UpdateStatusUI("Streaming Active", Color.green, true);
 
         // Save the current config for next time
@@ -298,14 +357,14 @@ private void OnProtocolChanged(int index)
         {
             if (string.Equals(ServerIP, "255.255.255.255", StringComparison.Ordinal))
             {
-                HandleDisconnection("Video requires a concrete host IP. Switch protocol to TCP/Wireless or enter host LAN IP.");
+                ReportVideoError("Video requires a concrete host IP. Switch protocol to TCP/Wireless or enter host LAN IP.");
                 return;
             }
 
             VideoStreamManager manager = FindFirstObjectByType<VideoStreamManager>();
             if (manager == null)
             {
-                HandleDisconnection("Video manager missing from scene.");
+                ReportVideoError("Video manager missing from scene.");
                 return;
             }
 
@@ -325,9 +384,10 @@ private void OnProtocolChanged(int index)
                 Debug.LogError($"[Video] Start failed: {ex.Message}");
             }
 
+            if (!this || session != _session) return;
             if (!ok)
             {
-                HandleDisconnection("Video session failed to start.");
+                ReportVideoError("Video session failed to start.");
                 return;
             }
         }
@@ -337,39 +397,17 @@ private void OnProtocolChanged(int index)
         }
     }
 
-    // Called by the Streamer when the socket dies
-    public void HandleDisconnection(string errorMsg)
+    private void ReportVideoError(string message)
     {
-        // Prevent spamming if multiple hands fail at once
-        if (!isStreaming) return;
-
-        Debug.LogError($"[Network] TCP Disconnect Triggered: {errorMsg}");
-        
-        // 1. Reset Logic
-        isStreaming = false;
-        
-        // 2. Re-enable UI
-        if (menuPanel != null) 
-        {
-            menuPanel.SetActive(true);
-            
-            // Optional: Recenter menu in front of user so they see the error
-            MenuRecenter recenter = FindFirstObjectByType<MenuRecenter>();
-            if (recenter != null) recenter.Recenter();
-        }
-        ToggleRays(true);
-
-        // 3. Show Error Status
-        _connectionErrorMessage = $"TCP Disconnected: {errorMsg}"; // persistent
-        UpdateStatusUI(_connectionErrorMessage, Color.yellow, true);
-        SendLog($"Connection dropped: {errorMsg}");
-        StopVideoSessionAsync("disconnection");
-        ApplyVideoCanvasVisibility();
+        SendLog(message);
+        StopVideoSessionAsync("video_failure");
+        FindFirstObjectByType<VideoStreamManager>()?.SetVideoUiVisible(false);
     }
 
     public void StopStreaming()
     {
         isStreaming = false;
+        CloseSender();
         ClearError();
         StopVideoSessionAsync("user_stop");
         ApplyVideoCanvasVisibility();
@@ -436,44 +474,5 @@ private void OnProtocolChanged(int index)
             return;
         }
         manager.SetVideoUiVisible(isStreaming && ShowVideoStream);
-    }
-
-    private System.Collections.IEnumerator QuickTCPCheck()
-    {
-        UpdateStatusUI("Checking TCP Connection...", Color.yellow, false);
-        
-        string targetIP = ipInputField.text;
-        int targetPort;
-        if (!int.TryParse(portInputField.text, out targetPort)) yield break;
-
-        bool success = false;
-        
-        var task = System.Threading.Tasks.Task.Run(() =>
-        {
-            try
-            {
-                using (TcpClient client = new TcpClient())
-                {
-                    var result = client.BeginConnect(targetIP, targetPort, null, null);
-                    if (result.AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(1)))
-                    {
-                        client.EndConnect(result);
-                        return true;
-                    }
-                }
-            }
-            catch { }
-            return false;
-        });
-
-        while (!task.IsCompleted) yield return null;
-        success = task.Result;
-
-        if (!success)
-        {
-            _connectionErrorMessage = "TCP Error: Connection refused. Is host server running?";
-            // Persistent Yellow for the passive background check
-            UpdateStatusUI(_connectionErrorMessage, Color.yellow, true);
-        }
     }
 }

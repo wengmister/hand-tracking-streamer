@@ -94,7 +94,7 @@ You can download the app from [Meta Quest Store](https://www.meta.com/experience
 
 ### Local Builds
 
-Alternatively, you can build from source by loading `hand_tracking_streamer` project in [Unity](https://unity.com/download) or directly upload `hand_tracking_streamer.apk` via ADB to your device.
+Alternatively, you can build from source by loading `hand_tracking_streamer` project in [Unity](https://unity.com/download) or install the [latest APK](https://github.com/wengmister/hand-tracking-streamer/releases/latest/download/hand_tracking_streamer.apk) via ADB. APKs are published as GitHub Release assets.
 
 >[!NOTE]
 >Before direct upload, make sure your device is set to [developer mode](https://developers.meta.com/horizon/documentation/native/android/mobile-device-setup/), and allow USB connection. This app is built and tested on Unity 6000.0.65f1

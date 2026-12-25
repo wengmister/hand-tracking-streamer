@@ -18,8 +18,17 @@ public class LogDisplayHands : MonoBehaviour
     // Optimization: Cache StringBuilder to avoid memory garbage
     private StringBuilder _sb = new StringBuilder(1000);
 
+    private bool _wasVisible = true;
+
     private void Update()
     {
+        if (AppManager.Instance != null && !AppManager.Instance.ShowDebugInfo)
+        {
+            if (_wasVisible) SetText(string.Empty);
+            _wasVisible = false;
+            return;
+        }
+        _wasVisible = true;
         UpdateDisplayLimit();
         DisplayLog();
     }
@@ -54,8 +63,7 @@ public class LogDisplayHands : MonoBehaviour
 
     private void DisplayLog()
     {
-        if (LogManager.Instance == null ||
-            (AppManager.Instance != null && !AppManager.Instance.ShowDebugInfo))
+        if (LogManager.Instance == null)
         {
             SetText(string.Empty);
             return;

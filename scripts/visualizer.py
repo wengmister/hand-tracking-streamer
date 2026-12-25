@@ -501,13 +501,13 @@ def main() -> None:
     parser.add_argument(
         "--host",
         default="0.0.0.0",
-        help="Host/IP to bind to (default: 0.0.0.0 for UDP).",
+        help="Host/IP to bind to (default: 0.0.0.0 for both protocols).",
     )
     parser.add_argument(
         "--port",
         type=int,
-        default=9000,
-        help="Port to listen on (default: 9000 for UDP).",
+        default=None,
+        help="Port to listen on (default: 9000 for UDP, 8000 for TCP).",
     )
     parser.add_argument(
         "--left-only",
@@ -536,6 +536,8 @@ def main() -> None:
         action="store_true",
         help="Render finger bone lines.",
     )
+    parser.add_argument("--discover", action="store_true",
+                        help="Advertise this TCP listener on the local network")
     args = parser.parse_args()
 
     if args.left_only and args.right_only:
@@ -549,10 +551,21 @@ def main() -> None:
         format="%(asctime)s %(levelname)s %(message)s",
     )
 
+    host = args.host
+    port = args.port if args.port is not None else (8000 if args.protocol == "tcp" else 9000)
+    if not 1 <= port <= 65535:
+        parser.error("port must be in 1..65535")
+    if args.discover:
+        if __package__:
+            from .discovery import start_discovery
+        else:
+            from discovery import start_discovery
+        start_discovery(args.protocol, host, port)
+
     run_visualizer(
         protocol=args.protocol,
         host=args.host,
-        port=args.port,
+        port=port,
         show_left=show_left,
         show_right=show_right,
         axis_limit=args.axis_limit,

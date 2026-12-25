@@ -39,7 +39,7 @@ Tracked joint indices:
 25  // 20: LittleTip
 ```
 
-Tracked data are streamed as UTF‑8 CSV lines, with a leading label indicating side and type:
+By default, tracked data are streamed as UTF‑8 CSV lines, with a leading label indicating side and type:
 
 ```text
 Right wrist:, 0.2502, 1.0635, 0.2540, 0.194, -0.116, 0.094, -0.970
@@ -51,6 +51,68 @@ Right landmarks:, 0.0000, 0.0000, 0.0000, -0.0275, -0.0197, 0.0362, -0.0438, -0.
 
 >[!IMPORTANT]
 > Data streamed from HTS follows Unity's left-hand coordinate convention. For most applications, you will want to flip the incoming data's Y-axis for the right-hand coordinate convention.
+
+### Experimental HTS Binary v2
+
+CSV remains the default for existing receivers. For the binary stream, enable **Binary
+Telemetry** on the scene's `AppManager` in the Unity Inspector before starting a
+development build. Use the matching SDK with HTSB v2 support. The raw visualizer
+and text listeners expect CSV. The sender does not negotiate formats.
+
+A UDP datagram contains one record. TCP carries consecutive records on one connection.
+Read the 24-byte header and exactly the declared payload size. Validate version, type,
+flags and size before allocating. A read may contain partial or multiple records.
+The header uses little-endian fields without padding, Python `struct.Struct("<4sBBHIIQ")`.
+
+| Offset | Type | Meaning |
+| --- | --- | --- |
+| 0 | 4 bytes | ASCII `HTSB` |
+| 4 | uint8 | Version 2 |
+| 5 | uint8 | 1 left hand, 2 right hand, 3 head, 4 upper body |
+| 6 | uint16 | Bit 0 tracked, bit 1 wrist, bit 2 landmarks, bit 3 high confidence. Other bits reserved. |
+| 8 | uint32 | Payload bytes, excluding header |
+| 12 | uint32 | Independent per-source sequence, wraps at 2^32 |
+| 16 | uint64 | Monotonic capture time in ns at the Unity sample read or loss observation |
+
+Capture time is sampled on the Quest before serialization and queueing. It is
+not a camera exposure timestamp or synchronized with the host. Sequence and
+time are always present in binary, independent of the HUD. CSV preserves the
+optional `f` and `t` headers when Debug Info is enabled.
+
+| Record | Flags | Payload bytes | Payload in order |
+| --- | --- | ---: | --- |
+| Hand | 7 or 15 | 280 | Wrist pose and 21 wrist-relative XYZ positions in the order above |
+| Lost hand | 0 | 0 | No coordinates. Same hand type and sequence counter |
+| Head | 1 | 28 | Head pose |
+| Body | 0, 1 or 9 | 220 | uint32 valid-joint mask and 18 XYZ positions |
+
+Positions are float32 meters in Unity axes. Poses contain a world position
+followed by quaternion `qx qy qz qw`. A lost or incomplete hand emits a status
+on transition and roughly every 250 ms while missing. A 250 ms callback timeout
+also marks loss. Confidence comes from Meta's `IsHighConfidence`. The head has
+no confidence field. Treat silence separately with a receiver-side timeout.
+For robot control, invalidate stale targets and require your own conditions for
+resuming motion after loss or reconnect.
+
+#### Optional upper-body capture
+
+On a scene configured for Meta body tracking and the required permission, add
+`BodyPoseStreamer` and assign an Interaction SDK `IBody` component to **Body Source**.
+Leave the component out to keep body tracking off. The default scene requests no
+new permissions. Binary mode sends a separate 244-byte record at up to 30 Hz.
+Indices follow Meta `BodyJointId` 0 through 17, from Root through RightHandWristTwist.
+Coordinates use the provider's world space. Bit i in the mask marks position i
+as valid. Unavailable points are zero-filled and the SDK returns None. All-zero
+mask means no valid body sample. No body data is included in hand packets.
+
+#### Delivery behavior
+
+A worker owns the network socket. While a write is blocked it retains only the
+newest pending frame per source and drops pending data older than 250 ms.
+It retries TCP after 250 ms, doubling to a maximum of four seconds. Press Start
+again to cancel an initial connection attempt. Stop streaming to end retries
+during a session. Sequence gaps are possible even with TCP. Data already buffered
+by the OS can still arrive late. Video failure leaves telemetry running.
 
 ## UDP connection
 
@@ -67,7 +129,7 @@ HTS can stream data via **wireless** UDP to a host on the same network as the Qu
 
 HTS can stream data via **wired** TCP using ADB. Connect your Quest to your machine with a data‑capable USB‑C cable.
 
-- Default target: `localhost:8000` via ADB reverse loopback.
+Use `127.0.0.1:8000` via ADB reverse loopback. Wired mode allows Start without Wi-Fi. The app cannot suppress an OS Wi-Fi prompt before launch.
 
 >[!NOTE]
 > TCP streaming over USB generally provides the most consistent and reliable performance. In practice, HTS over TCP tops out at around 70 Hz Quest hand tracking frequency.
@@ -88,11 +150,42 @@ adb reverse --list
 
 HTS can also stream data via **Wireless** TCP to a host on the same network as the Quest headset.
 
-- Default target: `192.168.1.1:9000`
-- You will need to identify your host's local IPv4 address for connection in HTS
+Wireless TCP uses port **8000**. For manual setup, enter the PC's LAN IPv4
+address. Start a CSV listener on a trusted network with
 
-Set up TCP server before starting streaming from the HTS app. Minimal example provided in `.\scripts\sockets.py`
+```bash
+python scripts/sockets.py --protocol tcp --wireless --discover
+```
 
+The listener defaults to localhost for USB. `--wireless` binds all IPv4
+interfaces. To restrict it to one LAN interface, omit both options and pass
+`--host <PC-LAN-IP>`. Only enable discovery on a trusted LAN. You can also use
+`python scripts/visualizer.py --protocol tcp --discover --show-fingers` with CSV.
+
+For a custom receiver or the binary SDK, run `python scripts/discovery.py --port 8000`
+alongside the TCP listener on the same PC. It advertises the listener, without
+opening a telemetry socket itself.
+
+Select TCP Wireless on the Quest and leave the address empty. The app broadcasts
+a nonce on UDP 39090 and fills in the first matching responder's source address
+and advertised port. Verify the address and press Start. This is unauthenticated.
+Use manual entry if your firewall, access point or VPN blocks local broadcasts.
+Clear a saved address to look for a different host.
+
+## Releases and tests
+
+Keep signed APKs outside source control. Attach the built APK as
+`hand_tracking_streamer.apk` when creating the GitHub Release, for example
+`gh release create <tag> hand_tracking_streamer.apk --target <commit> --notes-file <notes>`.
+Previous release assets and Git history remain intact.
+
+Run `dotnet run --project tests/contract -- samples`, then
+`python tests/check_contract.py samples` with the SDK source directory on
+`PYTHONPATH`. The tests compile the production C# codecs and sender against
+field-only stand-ins for Unity types. CI checks CSV against the SDK and binary
+against the byte layout. The workflow pins the companion SDK commit for v2 interoperability.
+Set the repository variable `HTS_SDK_REF` to test a different SDK ref.
+Run `python -m unittest discover -s tests` for the discovery checks.
 
 ## Troubleshooting
 
