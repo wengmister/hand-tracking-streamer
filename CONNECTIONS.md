@@ -58,16 +58,11 @@ Choose a format next to the hand selector before pressing Start. The app saves
 your choice on successful startup. Each session sends only the chosen format.
 
 - **CSV** is the default for older receivers and text tools. Missing hands are silent.
-- **CSV + loss** includes the existing `f` and `t` headers for every complete hand
-  even with Debug Info off. A missing hand produces a separate record such as
-  `Left lost:, 11, 72623859790382856` or `Right lost:, 12, 72623859800382856`.
-  The two integers are the hand sequence and monotonic capture time in nanoseconds.
-  Use a compatible SDK or handle these new lines explicitly.
 - **HTSB v2** includes confidence, sequence, capture time and loss status in binary.
 
-Both opt-in formats report loss on transition and about every 250 ms while
-missing, including after a 250 ms hand callback timeout. Silence still needs a
-receiver timeout. No mode negotiates capabilities with the host.
+HTSB v2 reports loss on transition and about every 250 ms while a hand is
+missing, including after a 250 ms hand callback timeout. Both formats need a
+receiver timeout for network silence. The app does not negotiate formats.
 
 #### HTSB v2 layout
 
