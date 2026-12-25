@@ -3,6 +3,19 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
+  mono-sender:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y mono-mcs mono-runtime
+      - run: |
+          mcs -langversion:latest -define:MONO_TEST -out:sender.exe \
+            tests/contract/SenderCheck.cs hand_tracking_streamer/Assets/Scripts/TelemetrySender.cs
+          mono sender.exe
+
   interoperability:
     runs-on: ubuntu-latest
     timeout-minutes: 10

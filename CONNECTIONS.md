@@ -52,12 +52,24 @@ Right landmarks:, 0.0000, 0.0000, 0.0000, -0.0275, -0.0197, 0.0362, -0.0438, -0.
 >[!IMPORTANT]
 > Data streamed from HTS follows Unity's left-hand coordinate convention. For most applications, you will want to flip the incoming data's Y-axis for the right-hand coordinate convention.
 
-### Experimental HTS Binary v2
+### Telemetry formats
 
-CSV remains the default for existing receivers. For the binary stream, enable **Binary
-Telemetry** on the scene's `AppManager` in the Unity Inspector before starting a
-development build. Use the matching SDK with HTSB v2 support. The raw visualizer
-and text listeners expect CSV. The sender does not negotiate formats.
+Choose a format next to the hand selector before pressing Start. The app saves
+your choice on successful startup. Each session sends only the chosen format.
+
+- **CSV** is the default for older receivers and text tools. Missing hands are silent.
+- **CSV + loss** includes the existing `f` and `t` headers for every complete hand
+  even with Debug Info off. A missing hand produces a separate record such as
+  `Left lost:, 11, 72623859790382856` or `Right lost:, 12, 72623859800382856`.
+  The two integers are the hand sequence and monotonic capture time in nanoseconds.
+  Use a compatible SDK or handle these new lines explicitly.
+- **HTSB v2** includes confidence, sequence, capture time and loss status in binary.
+
+Both opt-in formats report loss on transition and about every 250 ms while
+missing, including after a 250 ms hand callback timeout. Silence still needs a
+receiver timeout. No mode negotiates capabilities with the host.
+
+#### HTSB v2 layout
 
 A UDP datagram contains one record. TCP carries consecutive records on one connection.
 Read the 24-byte header and exactly the declared payload size. Validate version, type,
@@ -88,31 +100,30 @@ optional `f` and `t` headers when Debug Info is enabled.
 
 Positions are float32 meters in Unity axes. Poses contain a world position
 followed by quaternion `qx qy qz qw`. A lost or incomplete hand emits a status
-on transition and roughly every 250 ms while missing. A 250 ms callback timeout
-also marks loss. Confidence comes from Meta's `IsHighConfidence`. The head has
+using the same sequence counter as tracked samples. Confidence comes from Meta's `IsHighConfidence`. The head has
 no confidence field. Treat silence separately with a receiver-side timeout.
 For robot control, invalidate stale targets and require your own conditions for
 resuming motion after loss or reconnect.
 
-#### Optional upper-body capture
+#### Upper-body record
 
-On a scene configured for Meta body tracking and the required permission, add
-`BodyPoseStreamer` and assign an Interaction SDK `IBody` component to **Body Source**.
-Leave the component out to keep body tracking off. The default scene requests no
-new permissions. Binary mode sends a separate 244-byte record at up to 30 Hz.
-Indices follow Meta `BodyJointId` 0 through 17, from Root through RightHandWristTwist.
-Coordinates use the provider's world space. Bit i in the mask marks position i
-as valid. Unavailable points are zero-filled and the SDK returns None. All-zero
-mask means no valid body sample. No body data is included in hand packets.
+Type 4 is defined for separate body capture. The default scene has no body provider.
+Indices follow Meta `BodyJointId` 0 through 17 in world space. Mask bit i marks
+position i as valid. Unavailable points are zero-filled and decode to None.
 
 #### Delivery behavior
 
-A worker owns the network socket. While a write is blocked it retains only the
-newest pending frame per source and drops pending data older than 250 ms.
-It retries TCP after 250 ms, doubling to a maximum of four seconds. Press Start
-again to cancel an initial connection attempt. Stop streaming to end retries
-during a session. Sequence gaps are possible even with TCP. Data already buffered
-by the OS can still arrive late. Video failure leaves telemetry running.
+A worker owns the socket and keeps only the newest pending sample per source.
+It discards pending data older than 250 ms. TCP requests a 4 KiB send buffer to
+limit backlog. The OS can adjust this size and deliver buffered data late.
+Check sample freshness at the receiver. Sequence gaps are possible even over TCP.
+
+TCP must stay open for one second before the menu hides or retry delays reset.
+After three failed startup attempts the menu shows an error. Press Start while
+connecting to cancel. Once established, a dropped connection retries until you
+stop streaming. Delays start at 250 ms and double up to four seconds. An open
+socket does not confirm that a receiver is processing samples. Video failures
+leave telemetry running.
 
 ## UDP connection
 
@@ -183,7 +194,8 @@ Run `dotnet run --project tests/contract -- samples`, then
 `python tests/check_contract.py samples` with the SDK source directory on
 `PYTHONPATH`. The tests compile the production C# codecs and sender against
 field-only stand-ins for Unity types. CI checks CSV against the SDK and binary
-against the byte layout. The workflow pins the companion SDK commit for v2 interoperability.
+against the byte layout. A separate Mono job exercises the socket sender.
+The workflow pins the companion SDK commit for v2 interoperability.
 Set the repository variable `HTS_SDK_REF` to test a different SDK ref.
 Run `python -m unittest discover -s tests` for the discovery checks.
 

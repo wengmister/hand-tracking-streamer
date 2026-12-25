@@ -87,7 +87,14 @@ public class HandLandmarkStreamer : MonoBehaviour
     private void Update()
     {
         // Some providers stop firing WhenHandUpdated when the hand disappears.
-        if (!Selected() || !AppManager.Instance.UseBinaryTelemetry) return;
+        if (!Selected())
+        {
+            _tracked = false;
+            _lastComplete = Time.unscaledTime;
+            _nextLoss = 0;
+            return;
+        }
+        if (!AppManager.Instance.UseBinaryTelemetry && !AppManager.Instance.UseCsvLoss) return;
         if (Time.unscaledTime - _lastComplete >= 0.25f) ReportLost(GetMonotonicTimestampNs());
     }
 
@@ -96,6 +103,11 @@ public class HandLandmarkStreamer : MonoBehaviour
         if (!_tracked && Time.unscaledTime < _nextLoss) return;
         _tracked = false;
         _nextLoss = Time.unscaledTime + 0.25f;
+        if (AppManager.Instance.UseCsvLoss)
+        {
+            SendData(CsvTelemetry.TrackingLost(_handSide == HandSide.Right, ++_frameId, timestamp));
+            return;
+        }
         BinaryTelemetry.WriteLost(_lostPacket, _handSide == HandSide.Right, ++_frameId, timestamp);
         SendData(_lostPacket);
     }
@@ -118,20 +130,21 @@ public class HandLandmarkStreamer : MonoBehaviour
     {
         ulong captureNs = GetMonotonicTimestampNs();
         bool binary = AppManager.Instance.UseBinaryTelemetry;
-        bool addDebugHeaderMeta = AppManager.Instance.ShowDebugInfo;
-        bool display = _logToHUD && addDebugHeaderMeta;
+        bool reportLoss = binary || AppManager.Instance.UseCsvLoss;
+        bool addDebugHeaderMeta = AppManager.Instance.ShowDebugInfo || AppManager.Instance.UseCsvLoss;
+        bool display = _logToHUD && AppManager.Instance.ShowDebugInfo;
         if (!_hand.IsTrackedDataValid)
         {
-            if (binary) ReportLost(captureNs);
+            if (reportLoss) ReportLost(captureNs);
             return;
         }
         _sbPacket.Clear();
         if (display) _sbLog.Clear();
-        uint frameId = !binary && addDebugHeaderMeta ? ++_frameId : 0;
+        uint frameId = !binary && addDebugHeaderMeta ? _frameId + 1 : 0;
 
         // --- 1. PROCESS WRIST ---
         bool hasWrist = _hand.GetRootPose(out Pose rootPose);
-        if (binary && !hasWrist) { ReportLost(captureNs); return; }
+        if (reportLoss && !hasWrist) { ReportLost(captureNs); return; }
         if (hasWrist)
         {
             if (!binary)
@@ -164,19 +177,21 @@ public class HandLandmarkStreamer : MonoBehaviour
         // --- 2. PROCESS LANDMARKS ---
         if (_hand.GetJointPosesFromWrist(out ReadOnlyHandJointPoses joints))
         {
+            if (reportLoss && joints.Count <= _streamedJoints[_streamedJoints.Length - 1])
+            {
+                ReportLost(captureNs);
+                return;
+            }
             if (binary)
             {
                 // A partial sample must never reuse joints from the previous frame.
                 for (int i = 0; i < _streamedJoints.Length; ++i)
                 {
                     int index = _streamedJoints[i];
-                    if (index >= joints.Count) { ReportLost(captureNs); return; }
                     _binaryJoints[i] = joints[index].position;
                 }
                 BinaryTelemetry.WriteHand(_binaryPacket, _handSide == HandSide.Right,
                     ++_frameId, captureNs, rootPose, _binaryJoints, _hand.IsHighConfidence);
-                _tracked = true;
-                _lastComplete = Time.unscaledTime;
             }
             else
             {
@@ -223,7 +238,11 @@ public class HandLandmarkStreamer : MonoBehaviour
                 LogHUD(_sbLog.ToString());
             }
         }
-        else if (binary) { ReportLost(captureNs); return; }
+        else if (reportLoss) { ReportLost(captureNs); return; }
+
+        if (!binary && addDebugHeaderMeta) _frameId = frameId;
+        _tracked = true;
+        _lastComplete = Time.unscaledTime;
 
         if (binary) SendData(_binaryPacket);
         else SendData(_sbPacket.ToString());

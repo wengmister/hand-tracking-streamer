@@ -27,9 +27,13 @@ public class AppManager : MonoBehaviour
     public Toggle visualizationToggle; 
     public bool ShowLandmarks => visualizationToggle != null && visualizationToggle.isOn;
 
+    private enum WireFormat { Csv, CsvWithLoss, BinaryV2 }
+
     [Header("Debug and Experimental")]
-    [Tooltip("Experimental HTSB v1 for compatible receivers. Leave off for CSV.")]
-    [SerializeField] private bool binaryTelemetry;
+    [Tooltip("Default wire format for a fresh install. HTSB v2 and CSV + loss require a compatible receiver.")]
+    [SerializeField] private WireFormat defaultFormat;
+    private TMP_Dropdown _formatDropdown;
+    public bool UseCsvLoss { get; private set; }
     public bool UseBinaryTelemetry { get; private set; }
 
     public Toggle debugInfoToggle;
@@ -97,6 +101,19 @@ public class AppManager : MonoBehaviour
 
         ipInputField.onValueChanged.AddListener(delegate { ClearError(); });
         portInputField.onValueChanged.AddListener(delegate { ClearError(); });
+        // Use the scene's styled dropdown template in its existing horizontal layout.
+        _formatDropdown = Instantiate(handDropdown, handDropdown.transform.parent);
+        _formatDropdown.name = "Dropdown_TelemetryFormat";
+        _formatDropdown.onValueChanged = new TMP_Dropdown.DropdownEvent();
+        _formatDropdown.ClearOptions();
+        _formatDropdown.AddOptions(new System.Collections.Generic.List<string>
+        {
+            "CSV", "CSV + loss", "HTSB v2"
+        });
+        int format = PlayerPrefs.GetInt("TelemetryFormat", (int)defaultFormat);
+        _formatDropdown.SetValueWithoutNotify(format >= 0 && format <= (int)WireFormat.BinaryV2 ? format : 0);
+        _formatDropdown.onValueChanged.AddListener(_ => ClearError());
+
         // Load saved config (if any)
         LoadConfig();
         ApplyVideoCanvasVisibility();
@@ -105,6 +122,7 @@ public class AppManager : MonoBehaviour
     private void SaveConfig()
     {
         // Save the current UI values to disk
+        PlayerPrefs.SetInt("TelemetryFormat", _formatDropdown.value);
         PlayerPrefs.SetInt("SavedProtocol", protocolDropdown.value);
         PlayerPrefs.SetString("SavedIP", ipInputField.text);
         PlayerPrefs.SetString("SavedPort", portInputField.text);
@@ -156,6 +174,13 @@ public class AppManager : MonoBehaviour
 
         if (_sender != null)
         {
+            if (_sender.StartupFailed)
+            {
+                string error = _sender.Error;
+                CloseSender();
+                ShowError($"Cannot reach {ServerIP}:{ServerPort}. Check the receiver. {error}");
+                return;
+            }
             if (_sender.Connected)
             {
                 if (_starting) BeginSession();
@@ -323,7 +348,9 @@ public class AppManager : MonoBehaviour
         }
 
         ServerPort = port;
-        UseBinaryTelemetry = binaryTelemetry;
+        WireFormat format = (WireFormat)_formatDropdown.value;
+        UseBinaryTelemetry = format == WireFormat.BinaryV2;
+        UseCsvLoss = format == WireFormat.CsvWithLoss;
         SelectedHandMode = handDropdown.value;
         _sender = new TelemetrySender(address, port, SelectedProtocol != 0);
         _starting = true;
@@ -341,7 +368,7 @@ public class AppManager : MonoBehaviour
         // Save the current config for next time
         SaveConfig();
         
-        string protocolName = protocolDropdown.options[SelectedProtocol].text;
+        string protocolName = protocolDropdown.options[SelectedProtocol].text + " / " + _formatDropdown.captionText.text;
         string handName = handDropdown.options[SelectedHandMode].text;
         string statusMsg = $"Stream started! \nIP: {ServerIP} \nPort: {ServerPort} \nProtocol: {protocolName} \nHands: {handName}";
         SendLog(statusMsg);

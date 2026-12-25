@@ -27,7 +27,7 @@ public static class ContractCheck
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(locale);
             WriteSamples(Path.Combine(folder, locale));
         }
-        CheckSender();
+        SenderCheck.Run();
         Console.WriteLine("HTS PASS four locales, UDP, TCP retry and buffer ownership");
     }
 
@@ -50,6 +50,8 @@ public static class ContractCheck
             CsvTelemetry.AppendVector3(text, points[i]);
         }
         File.WriteAllText(Path.Combine(folder, "hand.csv"), text.ToString(), new UTF8Encoding(false));
+        if (CsvTelemetry.TrackingLost(false, 11, stamp) != "Left lost:, 11, 72623859790382856")
+            throw new Exception("Locale-dependent loss record");
         var hand = new byte[BinaryTelemetry.HandBytes];
         BinaryTelemetry.WriteHand(hand, false, 10, stamp, pose, points, true);
         File.WriteAllBytes(Path.Combine(folder, "left.bin"), hand);
@@ -66,56 +68,5 @@ public static class ContractCheck
         torso[5] = points[5];
         BinaryTelemetry.WriteBody(body, 10, stamp, true, 1u << 5, torso);
         File.WriteAllBytes(Path.Combine(folder, "body.bin"), body);
-    }
-
-    private static void CheckSender()
-    {
-        var local = IPAddress.Loopback;
-        using (var receiver = new UdpClient(new IPEndPoint(local, 0)))
-        using (var sender = new TelemetrySender(local, ((IPEndPoint)receiver.Client.LocalEndPoint).Port, false))
-        {
-            receiver.Client.ReceiveTimeout = 3000;
-            var data = new byte[] { 42 };
-            sender.Offer(TelemetrySender.Source.Head, data);
-            data[0] = 7;
-            IPEndPoint remote = null;
-            if (receiver.Receive(ref remote)[0] != 42) throw new Exception("UDP buffer aliased");
-        }
-        var listener = new TcpListener(local, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        listener = new TcpListener(local, port);
-        try
-        {
-            using (var sender = new TelemetrySender(local, port, true))
-            {
-                if (!SpinWait.SpinUntil(() => sender.Error != null, 5000))
-                    throw new Exception("Refused connection not reported");
-                for (int i = 0; i < 200; ++i)
-                    sender.Offer(TelemetrySender.Source.Left, new byte[] { 0 });
-                Thread.Sleep(300);
-                listener.Start();
-                for (int round = 0; round < 2; round++)
-                {
-                    if (!SpinWait.SpinUntil(() => listener.Pending(), 6000))
-                        throw new Exception("No TCP retry");
-                    using (var peer = listener.AcceptTcpClient())
-                    {
-                        peer.ReceiveTimeout = 3000;
-                        sender.Offer(TelemetrySender.Source.Left, new byte[] { 42 });
-                        if (peer.GetStream().ReadByte() != 42) throw new Exception("Stale TCP pose");
-                        peer.Client.LingerState = new LingerOption(true, 0);
-                    }
-                    if (round == 0 && !SpinWait.SpinUntil(() =>
-                    {
-                        sender.Offer(TelemetrySender.Source.Left, new byte[] { 42 });
-                        Thread.Sleep(10);
-                        return !sender.Connected || listener.Pending();
-                    }, 3000)) throw new Exception("Did not notice a closed connection");
-                }
-            }
-        }
-        finally { listener.Stop(); }
     }
 }
