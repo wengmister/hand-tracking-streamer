@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 // A pending slot is distinct from the buffer currently being written.
 internal sealed class TelemetrySender : IDisposable
 {
-    internal enum Source { Left, Right, Head }
+    internal enum Source { Left, Right, Head, Body }
 
     private sealed class Slot
     {
@@ -19,7 +19,7 @@ internal sealed class TelemetrySender : IDisposable
     }
 
     private readonly object _gate = new object();
-    private readonly Slot[] _pending = { new Slot(), new Slot(), new Slot() };
+    private readonly Slot[] _pending = { new Slot(), new Slot(), new Slot(), new Slot() };
     private readonly IPEndPoint _destination;
     private readonly bool _tcp;
     private volatile bool _stopping;
