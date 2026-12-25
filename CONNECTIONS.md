@@ -105,11 +105,16 @@ no confidence field. Treat silence separately with a receiver-side timeout.
 For robot control, invalidate stale targets and require your own conditions for
 resuming motion after loss or reconnect.
 
-#### Upper-body record
+#### Optional upper-body capture
 
-Type 4 is defined for separate body capture. The default scene has no body provider.
-Indices follow Meta `BodyJointId` 0 through 17 in world space. Mask bit i marks
-position i as valid. Unavailable points are zero-filled and decode to None.
+On a scene configured for Meta body tracking and the required permission, add
+`BodyPoseStreamer` and assign an Interaction SDK `IBody` component to **Body Source**.
+Leave the component out to keep body tracking off. The default scene requests no
+new permissions. Binary mode sends a separate 244-byte record at up to 30 Hz.
+Indices follow Meta `BodyJointId` 0 through 17, from Root through RightHandWristTwist.
+Coordinates use the provider's world space. Bit i in the mask marks position i
+as valid. Unavailable points are zero-filled and the SDK returns None. All-zero
+mask means no valid body sample. No body data is included in hand packets.
 
 #### Delivery behavior
 
